@@ -950,21 +950,41 @@ impl Desktop {
         );
         let shown = *state.read(cx);
         let owner = cx.entity().downgrade();
+        // Where tests reach the toggle, to show the serial.
+        let toggle_anchor = self.options.test.then(|| {
+            let anchors = self.nav.anchors.clone();
+            canvas(
+                move |bounds, _, _| {
+                    anchors
+                        .borrow_mut()
+                        .insert("disk-serial-toggle".into(), bounds);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0()
+        });
         div()
             .flex()
             .items_baseline()
             .gap(px(10.))
-            .child(if shown {
-                serial.to_owned()
+            // A serial shows as wide as the column it shares with the toggle:
+            // sized from nothing (`flex_1`), a long one wraps within it
+            // (`breakable_serial`) instead of widening the column over the
+            // lists beside it (GitHub issue 1122).
+            .child(div().flex_1().min_w_0().child(if shown {
+                breakable_serial(serial)
             } else {
                 "•".repeat(12)
-            })
+            }))
             .child(
                 div()
+                    .relative()
                     .id(SharedString::from(format!("disk-serial-toggle-{index}")))
                     .text_size(theme::font(12.))
                     .text_color(p.accent)
                     .cursor_pointer()
+                    .children(toggle_anchor)
                     .child(label(if shown {
                         "performance.disk.hide"
                     } else {
@@ -1172,5 +1192,54 @@ impl Desktop {
                 })),
         };
         body.text_size(size).into_any_element()
+    }
+}
+
+/// The serial able to wrap between its characters: line breaking (UAX #14)
+/// never breaks inside a run of letters and figures, so a long serial drew
+/// past its list and under the one beside it (GitHub issue 1122). A
+/// zero-width space after each character, shown as nothing, lets it wrap
+/// anywhere. The characters keep their order: a serial read off the screen
+/// reads the same without them.
+fn breakable_serial(serial: &str) -> String {
+    let mut broken = String::with_capacity(serial.len() * 3);
+    for (index, character) in serial.chars().enumerate() {
+        if index > 0 {
+            broken.push('\u{200B}');
+        }
+        broken.push(character);
+    }
+    broken
+}
+
+#[cfg(test)]
+mod tests {
+    use super::breakable_serial;
+    use gpui_kit::gpui::LineWrapper;
+
+    #[test]
+    fn a_serial_wraps_between_its_characters() {
+        let serial = breakable_serial("Z7HT22AB3K5X0DQA1B2C3D4E5F60718");
+        // Every character it can wrap after, as shown.
+        let lines: Vec<String> = LineWrapper::break_indices(&serial)
+            .filter(|&at| at > 0 && at < serial.len())
+            .map(|at| serial[..at].replace('\u{200B}', ""))
+            .collect();
+        assert_eq!(lines[0], "Z");
+        assert_eq!(lines[1], "Z7");
+        // One break between each pair of characters, none after the last.
+        assert_eq!(
+            lines.len(),
+            serial.replace('\u{200B}', "").chars().count() - 1
+        );
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("Z7HT22AB3K5X0DQA1B2C3D4E5F6071")
+        );
+        // A copy of it on screen reads the same without the spaces.
+        assert_eq!(
+            serial.replace('\u{200B}', ""),
+            "Z7HT22AB3K5X0DQA1B2C3D4E5F60718"
+        );
     }
 }
